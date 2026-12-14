@@ -1,0 +1,127 @@
+name: containerguard-sut
+
+services:
+  sut-mongo:
+    image: mongo:7-jammy
+    container_name: sut-mongo
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 0.75
+    ports:
+      - '27027:27017'
+    volumes:
+      - sut_mongo_data:/data/db
+    healthcheck:
+      test: ['CMD', 'mongosh', '--quiet', '--eval', 'db.adminCommand("ping").ok']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks:
+      - sut-net
+
+  sut-redis:
+    image: redis:7-alpine
+    container_name: sut-redis
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.25
+    ports:
+      - '6379:6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 3s
+      timeout: 2s
+      retries: 5
+    networks:
+      - sut-net
+
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.9.0
+    container_name: toxiproxy
+    restart: unless-stopped
+    mem_limit: 128m
+    command: ['-host=0.0.0.0', '-config=/config/toxiproxy.json']
+    ports:
+      - '8474:8474'
+      - '27018:27018'
+    volumes:
+      - ./docker/toxiproxy.json:/config/toxiproxy.json:ro
+    depends_on:
+      sut-mongo:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', '/toxiproxy-cli', 'list']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - sut-net
+
+  sut-api:
+    build:
+      context: ./apps/target-api
+      dockerfile: Dockerfile
+    container_name: sut-api
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    ports:
+      - '4200:4200'
+    environment:
+      NODE_ENV: production
+      PORT: 4200
+      MONGO_URI: mongodb://toxiproxy:27018/sut_app
+      REDIS_URL: redis://sut-redis:6379
+      ENABLE_CHAOS_HOOKS: ${ENABLE_CHAOS_HOOKS:-true}
+      MONGO_TIMEOUT_MS: 2500
+      REDIS_TIMEOUT_MS: 300
+      SHUTDOWN_TIMEOUT_MS: 5000
+    depends_on:
+      toxiproxy:
+        condition: service_healthy
+      sut-redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:4200/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 3s
+      timeout: 2s
+      retries: 3
+      start_period: 5s
+    networks:
+      - sut-net
+
+  # Isolated MongoDB instance for Control Plane run history (never targeted by SUT chaos)
+  cg-mongo:
+    image: mongo:7-jammy
+    container_name: cg-mongo
+    restart: unless-stopped
+    mem_limit: 384m
+    ports:
+      - '27019:27017'
+    volumes:
+      - cg_mongo_data:/data/db
+    healthcheck:
+      test: ['CMD', 'mongosh', '--quiet', '--eval', 'db.adminCommand("ping").ok']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks:
+      - cg-net
+
+volumes:
+  sut_mongo_data:
+  cg_mongo_data:
+
+networks:
+  sut-net:
+    driver: bridge
+  cg-net:
+    driver: bridge
