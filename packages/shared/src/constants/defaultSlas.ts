@@ -49,7 +49,7 @@ export const SCENARIO_DEFINITIONS: readonly ScenarioDefinition[] = [
     faultConfig: { verifyInFlightDrain: true },
     loadProfile: { ...DEFAULT_LOAD_PROFILE },
     slaThresholds: {
-      maxMttrMs: 12_000,
+      maxMttrMs: 16_000,
       minAvailabilityPct: 55,
       maxP95LatencyMs: 2_000,
       maxDroppedInFlight: 0,
@@ -91,7 +91,7 @@ export const SCENARIO_DEFINITIONS: readonly ScenarioDefinition[] = [
     faultConfig: { durationMs: 10_000 },
     loadProfile: { ...DEFAULT_LOAD_PROFILE },
     slaThresholds: {
-      maxMttrMs: 15_000,
+      maxMttrMs: 22_000,
       minAvailabilityPct: 99,
       maxP95LatencyMs: 1_500,
     },

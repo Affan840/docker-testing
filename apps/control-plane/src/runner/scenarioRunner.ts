@@ -99,18 +99,26 @@ export class ScenarioRunner {
     let droppedInFlightCount: number | null = null;
     let errorMessage: string | null = null;
     let revertFault: (() => Promise<void>) | null = null;
+    let stopWatchingEvents: (() => void) | null = null;
     let telemetryTimer: NodeJS.Timeout | null = null;
     let secondCounter = 0;
+    let telemetryStartedAtMs: number | null = null;
     let sentinelKeys: string[] = [];
+
+    const currentOffsetSec = (atMs = Date.now()): number => {
+      if (telemetryStartedAtMs === null) return 0;
+      return Math.max(0, Number(((atMs - telemetryStartedAtMs) / 1000).toFixed(1)));
+    };
 
     const emitEvent = (
       type: FaultEventType,
       message: string,
       metadata?: Record<string, unknown>,
+      offsetOverrideSec?: number,
     ): void => {
       const evt: FaultTimelineEvent = {
         type,
-        secondOffset: Number(((Date.now() - startedAtMs) / 1000).toFixed(1)),
+        secondOffset: offsetOverrideSec ?? currentOffsetSec(),
         timestamp: new Date().toISOString(),
         message,
         metadata,
@@ -194,6 +202,7 @@ export class ScenarioRunner {
       }
 
       // Start 1Hz telemetry ticker & load generator
+      telemetryStartedAtMs = Date.now();
       let latestCpu = initialTarget.cpuPercent;
       let latestMem = initialTarget.memoryPercent;
       telemetryTimer = setInterval(() => {
@@ -236,6 +245,27 @@ export class ScenarioRunner {
 
       // 3. FAULT INJECTION
       setPhase('FAULT_INJECTED');
+      stopWatchingEvents = await this.dockerService.watchServiceEvents(
+        scenario.targetService,
+        {
+          onOom: () => {
+            if (!oomKilledObserved) {
+              oomKilledObserved = true;
+              emitEvent('OOM_DETECTED', `OOM kill detected on ${scenario.targetService}`);
+            }
+          },
+          onDie: (code) => {
+            if (exitCodeObserved === null) {
+              exitCodeObserved = code;
+              emitEvent(
+                'CRASH_DETECTED',
+                `${scenario.targetService} exited with code ${code}`,
+              );
+            }
+          },
+        },
+      );
+
       let inFlightPromise: Promise<number> | null = null;
       if (scenario.faultConfig.verifyInFlightDrain) {
         inFlightPromise = this.launchInFlightDrainProbe(4);
@@ -243,6 +273,7 @@ export class ScenarioRunner {
       }
 
       const faultInjectedAtMs = Date.now();
+      const faultOffsetSec = currentOffsetSec(faultInjectedAtMs);
       const faultHandle = await this.faultInjector.inject(
         scenario.faultType,
         scenario.targetService,
@@ -252,6 +283,8 @@ export class ScenarioRunner {
       emitEvent(
         'FAULT_INJECTED',
         `Injected ${scenario.faultType} on ${scenario.targetService}`,
+        undefined,
+        faultOffsetSec,
       );
 
       // 4. RECOVERY OBSERVATION
@@ -342,6 +375,7 @@ export class ScenarioRunner {
     } finally {
       loadGenerator.stop();
       if (telemetryTimer) clearInterval(telemetryTimer);
+      stopWatchingEvents?.();
 
       if (revertFault) {
         await revertFault().catch(() => undefined);

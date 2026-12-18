@@ -101,8 +101,37 @@ export class DockerService {
     signal: 'SIGKILL' | 'SIGTERM' = 'SIGKILL',
   ): Promise<void> {
     const container = await this.findContainer(service);
+    const sigName = signal === 'SIGKILL' ? 'KILL' : 'TERM';
+
+    // Signal the main process via exec (paired with `init: true` in Compose) so Docker
+    // treats it as an unexpected process exit and triggers `restart: unless-stopped`.
+    try {
+      const exec = await container.exec({
+        Cmd: [
+          'sh',
+          '-c',
+          `for p in /proc/[0-9]*; do pid=\${p##*/}; [ "$pid" = "1" ] || [ "$pid" = "$$" ] && continue; comm=$(cat "$p/comm" 2>/dev/null); case "$comm" in node|mongod|redis-server) kill -s ${sigName} "$pid" && exit 0 ;; esac; done; exit 1`,
+        ],
+        AttachStdout: true,
+        AttachStderr: true,
+      });
+      const stream = await exec.start({ hijack: false, stdin: false });
+      await new Promise<void>((resolve) => {
+        stream.on('end', resolve);
+        stream.on('close', resolve);
+        setTimeout(resolve, 2_000);
+      });
+      const inspectExec = await exec.inspect();
+      if (inspectExec.ExitCode === 0) {
+        logger.warn({ service, signal }, 'Injected in-container process kill signal');
+        return;
+      }
+    } catch {
+      // Fall back to Docker Engine kill API if container has no shell/proc.
+    }
+
     await container.kill({ signal });
-    logger.warn({ service, signal }, 'Injected container kill signal');
+    logger.warn({ service, signal }, 'Injected container kill signal via Docker API');
   }
 
   async pauseContainer(service: SutServiceName): Promise<void> {
@@ -129,6 +158,60 @@ export class DockerService {
     logger.info({ service }, 'Restarted container');
   }
 
+  async watchServiceEvents(
+    service: SutServiceName,
+    handlers: {
+      onOom: () => void;
+      onDie: (exitCode: number) => void;
+    },
+  ): Promise<() => void> {
+    try {
+      const stream = (await this.docker.getEvents({
+        filters: {
+          type: ['container'],
+          container: [service],
+        },
+      })) as NodeJS.ReadableStream & { destroy?: () => void };
+
+      let buffer = '';
+      const onData = (chunk: Buffer): void => {
+        buffer += chunk.toString('utf8');
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            const evt = JSON.parse(trimmed) as {
+              Action?: string;
+              Actor?: { Attributes?: Record<string, string> };
+            };
+            if (evt.Action === 'oom') {
+              handlers.onOom();
+            } else if (evt.Action === 'die') {
+              const rawCode = evt.Actor?.Attributes?.['exitCode'];
+              const parsed = rawCode !== undefined ? Number(rawCode) : 0;
+              handlers.onDie(Number.isFinite(parsed) ? parsed : 0);
+            }
+          } catch {
+            // Ignore malformed event lines.
+          }
+        }
+      };
+
+      stream.on('data', onData);
+      stream.on('error', () => undefined);
+
+      return () => {
+        stream.removeListener('data', onData);
+        stream.destroy?.();
+      };
+    } catch {
+      return () => undefined;
+    }
+  }
+
   async reconcileStaleState(): Promise<void> {
     for (const service of SUT_SERVICES) {
       try {
@@ -137,6 +220,9 @@ export class DockerService {
         if (info.State.Paused) {
           await container.unpause();
           logger.info({ service }, 'Startup reconciliation: unpaused stale container');
+        } else if (info.State.Status === 'exited' || info.State.Status === 'dead') {
+          await container.start();
+          logger.info({ service }, 'Startup reconciliation: started exited container');
         }
       } catch {
         // Ignore if Docker is offline or container is not created yet.

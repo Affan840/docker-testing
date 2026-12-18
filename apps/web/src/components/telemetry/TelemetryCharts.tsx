@@ -1,256 +1,277 @@
 'use client';
 
 import type { FaultTimelineEvent, TelemetryPoint } from '@containerguard/shared';
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo } from 'react';
+import {
+  Area,
+  Bar,
+  CartesianGrid,
+  ComposedChart,
+  Legend,
+  Line,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 interface TelemetryChartsProps {
   points: TelemetryPoint[];
   events: FaultTimelineEvent[];
 }
 
-interface SeriesSpec {
-  label: string;
-  color: string;
-  getValue: (p: TelemetryPoint) => number;
+interface ChartDatum extends TelemetryPoint {
+  failures: number;
 }
 
-const CHART_WIDTH = 640;
-const CHART_HEIGHT = 210;
-const PAD_LEFT = 44;
-const PAD_RIGHT = 14;
-const PAD_TOP = 16;
-const PAD_BOTTOM = 26;
-
-function buildPath(
-  points: TelemetryPoint[],
-  getValue: (p: TelemetryPoint) => number,
-  maxY: number,
-  maxOffset: number,
-): string {
-  if (points.length === 0) return '';
-  const plotW = CHART_WIDTH - PAD_LEFT - PAD_RIGHT;
-  const plotH = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
-
-  return points
-    .map((p, idx) => {
-      const xRatio = maxOffset > 0 ? p.secondOffset / maxOffset : 0;
-      const x = PAD_LEFT + xRatio * plotW;
-      const val = Math.max(0, getValue(p));
-      const y = PAD_TOP + plotH - (val / maxY) * plotH;
-      return `${idx === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
-}
-
-function SingleChart({
-  title,
-  unit,
-  points,
-  events,
-  series,
-}: {
-  title: string;
-  unit: string;
-  points: TelemetryPoint[];
-  events: FaultTimelineEvent[];
-  series: [SeriesSpec, SeriesSpec];
-}) {
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-
-  const { maxOffset, maxY, pathA, pathB } = useMemo(() => {
-    const lastOffset = points[points.length - 1]?.secondOffset ?? 10;
-    const mOffset = Math.max(10, lastOffset);
-
-    let peak = 10;
-    for (const p of points) {
-      peak = Math.max(peak, series[0].getValue(p), series[1].getValue(p));
+function findNearestOffset(
+  data: readonly ChartDatum[],
+  targetSecond: number,
+): number | null {
+  if (data.length === 0) return null;
+  let best = data[0]?.secondOffset ?? 0;
+  let bestDist = Infinity;
+  for (const d of data) {
+    const dist = Math.abs(d.secondOffset - targetSecond);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = d.secondOffset;
     }
-    const mY = Math.ceil(peak * 1.15);
+  }
+  return best;
+}
 
-    return {
-      maxOffset: mOffset,
-      maxY: mY,
-      pathA: buildPath(points, series[0].getValue, mY, mOffset),
-      pathB: buildPath(points, series[1].getValue, mY, mOffset),
-    };
-  }, [points, series]);
-
-  const plotW = CHART_WIDTH - PAD_LEFT - PAD_RIGHT;
-  const plotH = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
-  const hoveredPoint = hoverIdx !== null ? points[hoverIdx] : undefined;
-
-  const markerEvents = events.filter((e) =>
-    ['FAULT_INJECTED', 'OOM_DETECTED', 'CRASH_DETECTED', 'RECOVERY_DETECTED'].includes(
-      e.type,
-    ),
-  );
+function ChartTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: Array<{ payload?: ChartDatum; name?: string; value?: number; color?: string }>;
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  const datum = payload[0]?.payload;
+  if (!datum) return null;
 
   return (
-    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h3>
-        <div className="flex items-center gap-4 text-xs text-[var(--text-secondary)]">
-          {series.map((s) => (
-            <span key={s.label} className="inline-flex items-center gap-1.5">
-              <span
-                className="h-2.5 w-2.5 rounded-full"
-                style={{ backgroundColor: s.color }}
-              />
-              <span>{s.label}</span>
-            </span>
-          ))}
-        </div>
+    <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs shadow-lg">
+      <div className="mb-1.5 flex items-center justify-between gap-4 border-b border-[var(--border-default)] pb-1 font-mono text-[11px]">
+        <span className="font-semibold text-[var(--text-primary)]">
+          +{datum.secondOffset}s
+        </span>
+        <span className="text-[var(--text-muted)]">{datum.phase}</span>
       </div>
-
-      {points.length === 0 ? (
-        <div className="flex h-[210px] items-center justify-center rounded-lg border border-dashed border-[var(--border-subtle)] text-xs text-[var(--text-muted)]">
-          Waiting for telemetry samples — run a scenario from Chaos Lab to observe live metrics.
-        </div>
-      ) : (
-        <div className="relative">
-          <svg
-            viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
-            className="h-[210px] w-full overflow-visible select-none"
-            role="img"
-            aria-label={title}
-            onMouseLeave={() => setHoverIdx(null)}
-            onMouseMove={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              const relX = ((e.clientX - rect.left) / rect.width) * CHART_WIDTH;
-              const ratio = Math.min(1, Math.max(0, (relX - PAD_LEFT) / plotW));
-              const targetOffset = ratio * maxOffset;
-              let best = 0;
-              let bestDist = Infinity;
-              points.forEach((p, idx) => {
-                const dist = Math.abs(p.secondOffset - targetOffset);
-                if (dist < bestDist) {
-                  bestDist = dist;
-                  best = idx;
-                }
-              });
-              setHoverIdx(best);
-            }}
-          >
-            {/* Horizontal grid lines */}
-            {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
-              const y = PAD_TOP + plotH - frac * plotH;
-              const labelVal = Math.round(frac * maxY);
-              return (
-                <g key={frac}>
-                  <line
-                    x1={PAD_LEFT}
-                    y1={y}
-                    x2={CHART_WIDTH - PAD_RIGHT}
-                    y2={y}
-                    stroke="var(--border-subtle)"
-                    strokeDasharray="3 3"
-                  />
-                  <text
-                    x={PAD_LEFT - 6}
-                    y={y + 3}
-                    textAnchor="end"
-                    className="fill-[var(--text-muted)] font-mono text-[10px]"
-                  >
-                    {labelVal}
-                    {frac === 1 ? unit : ''}
-                  </text>
-                </g>
-              );
-            })}
-
-            {/* Vertical fault / recovery markers */}
-            {markerEvents.map((evt, idx) => {
-              const x = PAD_LEFT + Math.min(1, evt.secondOffset / maxOffset) * plotW;
-              const markerColor =
-                evt.type === 'RECOVERY_DETECTED' ? '#34d399' : '#fb7185';
-              return (
-                <g key={`${evt.type}-${idx}`}>
-                  <line
-                    x1={x}
-                    y1={PAD_TOP}
-                    x2={x}
-                    y2={CHART_HEIGHT - PAD_BOTTOM}
-                    stroke={markerColor}
-                    strokeWidth={1.5}
-                    strokeDasharray="4 3"
-                  />
-                  <text
-                    x={x + 3}
-                    y={PAD_TOP + 10}
-                    fill={markerColor}
-                    className="font-mono text-[9px] font-semibold"
-                  >
-                    {evt.type === 'RECOVERY_DETECTED' ? 'REC' : 'FAULT'}
-                  </text>
-                </g>
-              );
-            })}
-
-            {/* Series paths */}
-            <path
-              d={pathA}
-              fill="none"
-              stroke={series[0].color}
-              strokeWidth={2.2}
-              strokeLinejoin="round"
-            />
-            <path
-              d={pathB}
-              fill="none"
-              stroke={series[1].color}
-              strokeWidth={2}
-              strokeLinejoin="round"
-            />
-
-            {/* Hover vertical guide */}
-            {hoveredPoint && (
-              <line
-                x1={PAD_LEFT + (hoveredPoint.secondOffset / maxOffset) * plotW}
-                y1={PAD_TOP}
-                x2={PAD_LEFT + (hoveredPoint.secondOffset / maxOffset) * plotW}
-                y2={CHART_HEIGHT - PAD_BOTTOM}
-                stroke="#94a3b8"
-                strokeWidth={1}
+      <div className="space-y-1 font-mono text-[11px] tabular-nums">
+        {payload.map((entry, i) => (
+          <div key={i} className="flex items-center justify-between gap-4">
+            <span className="flex items-center gap-1.5 text-[var(--text-secondary)]">
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: entry.color }}
               />
-            )}
+              {entry.name}
+            </span>
+            <span className="font-semibold text-[var(--text-primary)]">
+              {entry.value}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 
-            {/* X-axis start/end labels */}
-            <text
-              x={PAD_LEFT}
-              y={CHART_HEIGHT - 6}
-              className="fill-[var(--text-muted)] font-mono text-[10px]"
-            >
-              0s
-            </text>
-            <text
-              x={CHART_WIDTH - PAD_RIGHT}
-              y={CHART_HEIGHT - 6}
-              textAnchor="end"
-              className="fill-[var(--text-muted)] font-mono text-[10px]"
-            >
-              +{maxOffset}s
-            </text>
-          </svg>
+function EmptyChartPlaceholder() {
+  return (
+    <div className="flex h-[240px] items-center justify-center rounded-lg border border-dashed border-[var(--border-default)] bg-[var(--bg-muted)]/40 text-xs text-[var(--text-muted)]">
+      No telemetry samples yet — start an experiment in Chaos Lab to stream live metrics.
+    </div>
+  );
+}
 
-          {hoveredPoint && (
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 font-mono text-xs tabular-nums">
-              <span className="text-[var(--text-muted)]">
-                t=+{hoveredPoint.secondOffset}s ({hoveredPoint.phase})
-              </span>
-              <div className="flex items-center gap-4">
-                <span style={{ color: series[0].color }}>
-                  {series[0].label}: {series[0].getValue(hoveredPoint)}
-                  {unit}
-                </span>
-                <span style={{ color: series[1].color }}>
-                  {series[1].label}: {series[1].getValue(hoveredPoint)}
-                  {unit}
-                </span>
-              </div>
-            </div>
+function ThroughputChart({
+  data,
+  faultX,
+  recoveredX,
+}: {
+  data: ChartDatum[];
+  faultX: number | null;
+  recoveredX: number | null;
+}) {
+  if (data.length === 0) return <EmptyChartPlaceholder />;
+
+  return (
+    <div className="h-[240px] w-full" role="img" aria-label="Throughput & Error Rate">
+      <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 560, height: 240 }}>
+        <ComposedChart data={data} margin={{ top: 18, right: 20, left: -12, bottom: 0 }}>
+          <defs>
+            <linearGradient id="cgSuccessFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="5%" stopColor="#10b981" stopOpacity={0.22} />
+              <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
+            </linearGradient>
+          </defs>
+          <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" vertical={false} />
+          <XAxis
+            dataKey="secondOffset"
+            tickFormatter={(v) => `${v}s`}
+            tick={{ fontSize: 11, fill: 'var(--chart-axis)' }}
+            axisLine={{ stroke: 'var(--chart-grid)' }}
+            tickLine={false}
+          />
+          <YAxis
+            tick={{ fontSize: 11, fill: 'var(--chart-axis)' }}
+            axisLine={false}
+            tickLine={false}
+          />
+          <Tooltip content={<ChartTooltip />} />
+          <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }} />
+          {faultX !== null && (
+            <ReferenceLine
+              x={faultX}
+              stroke="#e11d48"
+              strokeDasharray="4 4"
+              label={{
+                value: 'Fault',
+                position: 'insideTopRight',
+                fill: '#e11d48',
+                fontSize: 11,
+                fontWeight: 600,
+              }}
+            />
           )}
-        </div>
-      )}
+          {recoveredX !== null && recoveredX !== faultX && (
+            <ReferenceLine
+              x={recoveredX}
+              stroke="#059669"
+              strokeDasharray="4 4"
+              label={{
+                value: 'Recovered',
+                position: 'insideTopRight',
+                fill: '#059669',
+                fontSize: 11,
+                fontWeight: 600,
+              }}
+            />
+          )}
+          <Area
+            type="monotone"
+            dataKey="success2xx"
+            name="2xx Success (req/s)"
+            stroke="#10b981"
+            strokeWidth={2}
+            fill="url(#cgSuccessFill)"
+            isAnimationActive={false}
+          />
+          <Bar
+            dataKey="failures"
+            name="5xx + Net Errors"
+            fill="#f43f5e"
+            radius={[3, 3, 0, 0]}
+            maxBarSize={14}
+            isAnimationActive={false}
+          />
+        </ComposedChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+function LatencyMemoryChart({
+  data,
+  faultX,
+  recoveredX,
+}: {
+  data: ChartDatum[];
+  faultX: number | null;
+  recoveredX: number | null;
+}) {
+  if (data.length === 0) return <EmptyChartPlaceholder />;
+
+  return (
+    <div className="h-[240px] w-full" role="img" aria-label="p95 Latency & Memory Usage">
+      <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 560, height: 240 }}>
+        <ComposedChart data={data} margin={{ top: 18, right: 20, left: -12, bottom: 0 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" vertical={false} />
+          <XAxis
+            dataKey="secondOffset"
+            tickFormatter={(v) => `${v}s`}
+            tick={{ fontSize: 11, fill: 'var(--chart-axis)' }}
+            axisLine={{ stroke: 'var(--chart-grid)' }}
+            tickLine={false}
+          />
+          <YAxis
+            yAxisId="left"
+            tickFormatter={(v) => `${v}ms`}
+            tick={{ fontSize: 11, fill: 'var(--chart-axis)' }}
+            axisLine={false}
+            tickLine={false}
+          />
+          <YAxis
+            yAxisId="right"
+            orientation="right"
+            domain={[0, 100]}
+            tickFormatter={(v) => `${v}%`}
+            tick={{ fontSize: 11, fill: 'var(--chart-axis)' }}
+            axisLine={false}
+            tickLine={false}
+          />
+          <Tooltip content={<ChartTooltip />} />
+          <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }} />
+          {faultX !== null && (
+            <ReferenceLine
+              yAxisId="left"
+              x={faultX}
+              stroke="#e11d48"
+              strokeDasharray="4 4"
+              label={{
+                value: 'Fault',
+                position: 'insideTopRight',
+                fill: '#e11d48',
+                fontSize: 11,
+                fontWeight: 600,
+              }}
+            />
+          )}
+          {recoveredX !== null && recoveredX !== faultX && (
+            <ReferenceLine
+              yAxisId="left"
+              x={recoveredX}
+              stroke="#059669"
+              strokeDasharray="4 4"
+              label={{
+                value: 'Recovered',
+                position: 'insideTopRight',
+                fill: '#059669',
+                fontSize: 11,
+                fontWeight: 600,
+              }}
+            />
+          )}
+          <Line
+            yAxisId="left"
+            type="monotone"
+            dataKey="p95Ms"
+            name="p95 Latency (ms)"
+            stroke="#2563eb"
+            strokeWidth={2}
+            dot={false}
+            isAnimationActive={false}
+          />
+          <Line
+            yAxisId="right"
+            type="monotone"
+            dataKey="targetMemoryPercent"
+            name="Target Memory (%)"
+            stroke="#d97706"
+            strokeWidth={1.75}
+            strokeDasharray="4 2"
+            dot={false}
+            isAnimationActive={false}
+          />
+        </ComposedChart>
+      </ResponsiveContainer>
     </div>
   );
 }
@@ -259,44 +280,79 @@ export const TelemetryCharts = memo(function TelemetryCharts({
   points,
   events,
 }: TelemetryChartsProps) {
+  const { data, faultX, recoveredX } = useMemo(() => {
+    const chartData: ChartDatum[] = points.map((p) => ({
+      ...p,
+      failures: p.error5xx + p.networkErrors,
+    }));
+
+    const faultEvt = events.find((e) => e.type === 'FAULT_INJECTED');
+    const recoveredEvt = events.find((e) => e.type === 'RECOVERY_DETECTED');
+
+    return {
+      data: chartData,
+      faultX: faultEvt ? findNearestOffset(chartData, faultEvt.secondOffset) : null,
+      recoveredX: recoveredEvt
+        ? findNearestOffset(chartData, recoveredEvt.secondOffset)
+        : null,
+    };
+  }, [points, events]);
+
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-      <SingleChart
-        title="Throughput & Error Rate"
-        unit="/s"
-        points={points}
-        events={events}
-        series={[
-          {
-            label: '2xx Success',
-            color: '#34d399',
-            getValue: (p) => p.success2xx,
-          },
-          {
-            label: '5xx + Net Errors',
-            color: '#fb7185',
-            getValue: (p) => p.error5xx + p.networkErrors,
-          },
-        ]}
-      />
-      <SingleChart
-        title="p95 Latency & Memory Usage"
-        unit=""
-        points={points}
-        events={events}
-        series={[
-          {
-            label: 'p95 Latency (ms)',
-            color: '#38bdf8',
-            getValue: (p) => p.p95Ms,
-          },
-          {
-            label: 'Target Memory (%)',
-            color: '#fbbf24',
-            getValue: (p) => p.targetMemoryPercent,
-          },
-        ]}
-      />
-    </div>
+    <Tabs defaultValue="split" className="w-full">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+          Live Telemetry &amp; Recovery Curves
+        </h2>
+        <TabsList>
+          <TabsTrigger value="split">Split View</TabsTrigger>
+          <TabsTrigger value="throughput">Throughput &amp; Errors</TabsTrigger>
+          <TabsTrigger value="latency">Latency &amp; Memory</TabsTrigger>
+        </TabsList>
+      </div>
+
+      <TabsContent value="split">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <Card>
+            <CardHeader className="py-3">
+              <CardTitle>Throughput &amp; Error Rate</CardTitle>
+            </CardHeader>
+            <CardContent className="pt-3">
+              <ThroughputChart data={data} faultX={faultX} recoveredX={recoveredX} />
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader className="py-3">
+              <CardTitle>p95 Latency &amp; Memory Usage</CardTitle>
+            </CardHeader>
+            <CardContent className="pt-3">
+              <LatencyMemoryChart data={data} faultX={faultX} recoveredX={recoveredX} />
+            </CardContent>
+          </Card>
+        </div>
+      </TabsContent>
+
+      <TabsContent value="throughput">
+        <Card>
+          <CardHeader className="py-3">
+            <CardTitle>Throughput &amp; Error Rate</CardTitle>
+          </CardHeader>
+          <CardContent className="pt-3">
+            <ThroughputChart data={data} faultX={faultX} recoveredX={recoveredX} />
+          </CardContent>
+        </Card>
+      </TabsContent>
+
+      <TabsContent value="latency">
+        <Card>
+          <CardHeader className="py-3">
+            <CardTitle>p95 Latency &amp; Memory Usage</CardTitle>
+          </CardHeader>
+          <CardContent className="pt-3">
+            <LatencyMemoryChart data={data} faultX={faultX} recoveredX={recoveredX} />
+          </CardContent>
+        </Card>
+      </TabsContent>
+    </Tabs>
   );
 });

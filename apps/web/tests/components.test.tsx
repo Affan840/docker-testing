@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { TelemetryCharts } from '@/components/telemetry/TelemetryCharts';
 import { TopologyGrid } from '@/components/topology/TopologyGrid';
 import { StatusBadge } from '@/components/ui/StatusBadge';
+import { TooltipProvider } from '@/components/ui/tooltip';
 
 describe('ContainerGuard Web UI components', () => {
   it('renders StatusBadge labels cleanly', () => {
@@ -13,11 +14,13 @@ describe('ContainerGuard Web UI components', () => {
 
   it('renders Docker offline guidance when disconnected', () => {
     render(
-      <TopologyGrid
-        connected={false}
-        error="Docker daemon not started"
-        containers={[]}
-      />,
+      <TooltipProvider>
+        <TopologyGrid
+          connected={false}
+          error="Docker daemon not started"
+          containers={[]}
+        />
+      </TooltipProvider>,
     );
     expect(screen.getByText('Docker Engine Not Connected')).toBeInTheDocument();
     expect(screen.getByText('npm run sut:up')).toBeInTheDocument();
@@ -45,14 +48,16 @@ describe('ContainerGuard Web UI components', () => {
     ];
 
     render(
-      <TopologyGrid connected={true} error={null} containers={containers} />,
+      <TooltipProvider>
+        <TopologyGrid connected={true} error={null} containers={containers} />
+      </TooltipProvider>,
     );
     expect(screen.getByText('sut-api')).toBeInTheDocument();
     expect(screen.getByText('Restarts: 2')).toBeInTheDocument();
     expect(screen.getByText('OOM')).toBeInTheDocument();
   });
 
-  it('renders TelemetryCharts with SVG plots for live telemetry points', () => {
+  it('renders Recharts TelemetryCharts for live telemetry points', () => {
     const points: TelemetryPoint[] = [
       {
         secondOffset: 0,

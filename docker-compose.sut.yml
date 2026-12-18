@@ -4,6 +4,7 @@ services:
   sut-mongo:
     image: mongo:7-jammy
     container_name: sut-mongo
+    init: true
     restart: unless-stopped
     mem_limit: 512m
     cpus: 0.75
@@ -23,6 +24,7 @@ services:
   sut-redis:
     image: redis:7-alpine
     container_name: sut-redis
+    init: true
     restart: unless-stopped
     mem_limit: 128m
     cpus: 0.25
@@ -63,6 +65,7 @@ services:
       context: ./apps/target-api
       dockerfile: Dockerfile
     container_name: sut-api
+    init: true
     restart: unless-stopped
     mem_limit: 256m
     cpus: 0.5
@@ -93,7 +96,7 @@ services:
       interval: 3s
       timeout: 2s
       retries: 3
-      start_period: 5s
+      start_period: 2s
     networks:
       - sut-net
 
